@@ -71,9 +71,9 @@ export const DEAD_STATUSES = new Set([1, 3, 16]);
 // Shown in the pipeline / installer view (post cold calling).
 
 export const LEAD_STATUSES = [
-  // Nye ladeleads (bedriftslading fra /lading) havner her, i egen kolonne
-  // først i pipelinen. Dras videre til Oppfølging eller Næringskunder.
-  // Samme verdi som LADING_NEW_STATUS i constants/leadSources.ts.
+  // Ladeleads (bedriftslading fra /lading) kommer inn under Kontakter (6),
+  // som andre leads fra skjema. «Opprett avtale» på en ladekontakt legger den
+  // her, i egen kolonne først i pipelinen. Samme verdi som LADING_NEW_STATUS.
   { value: 23, label: "Lading – nye henvendelser", color: "#7CC6FF" },
   { value: 7, label: "Oppfølging 1", color: "#FBF586" },
   { value: 8, label: "Oppfølging 2", color: "#FBF586" },

@@ -10,17 +10,21 @@ import { toast } from "react-toastify";
 import TeamMemberSelector from "@/app/components/cold-calling/TeamMemberSelector";
 import { useRouter } from "next/navigation";
 import { CLIENT_ROUTES } from "@/constants/routes";
-import { CalendarPlus, Plus, Search, UserRound, Users, X } from "lucide-react";
+import { CalendarPlus, Plus, Search, UserRound, Users, X, Zap } from "lucide-react";
+import { isLadingLead, LADING_NEW_STATUS } from "@/constants/leadSources";
 
 export type ContactLead = {
   id: string;
   person_info: string | null;
+  company?: string | null;
   address: string | null;
   mobile: string | null;
   phone: string | null;
   email: string | null;
   assigned_to: string | null;
   note: string | null;
+  lead_type?: string | null;
+  status?: number | null;
 };
 
 export type CreateLead = {
@@ -124,6 +128,7 @@ export default function ContactsPage() {
   const headers = [
     "Adresse",
     "Navn",
+    "Firma",
     "E-post",
     "Mobil",
     "Telefon",
@@ -132,6 +137,7 @@ export default function ContactsPage() {
   const fields: (keyof ContactLead)[] = [
     "address",
     "person_info",
+    "company",
     "email",
     "mobile",
     "phone",
@@ -176,6 +182,7 @@ export default function ContactsPage() {
     const query = searchQuery.toLowerCase();
     return (
       (lead.person_info && lead.person_info.toLowerCase().includes(query)) ||
+      (lead.company && lead.company.toLowerCase().includes(query)) ||
       (lead.address && lead.address.toLowerCase().includes(query)) ||
       (lead.email && lead.email.toLowerCase().includes(query)) ||
       (lead.mobile && lead.mobile.toLowerCase().includes(query)) ||
@@ -192,6 +199,8 @@ export default function ContactsPage() {
           id: contact.id,
           userId: user!.id,
           note: contact.note,
+          // Ladeleads får egen kolonne i pipelinen
+          status: isLadingLead(contact) ? LADING_NEW_STATUS : 7,
         }),
       });
 
@@ -331,6 +340,12 @@ export default function ContactsPage() {
                                 : ""
                           }
                         >
+                          {field === "person_info" && isLadingLead(coldCall) && (
+                            <span className="mr-2 inline-flex items-center gap-1 rounded-md bg-sky-100 px-1.5 py-0.5 align-middle text-[10px] font-semibold text-sky-800 ring-1 ring-inset ring-sky-200">
+                              <Zap size={11} />
+                              Lading
+                            </span>
+                          )}
                           {coldCall[field] || (
                             <span className="text-gray-400">—</span>
                           )}

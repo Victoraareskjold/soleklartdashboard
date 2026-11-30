@@ -20,7 +20,10 @@ export const LEAD_SOURCE_OPTIONS = [
 
 export const LADING_TYPE = "lading";
 
-/** Status for nye ladeleads: egen kolonne først i pipelinen. */
+/**
+ * Ladekolonnen først i pipelinen. Ladeleads fra skjema kommer inn under
+ * Kontakter (6) og flyttes hit med «Opprett avtale».
+ */
 export const LADING_NEW_STATUS = 23;
 
 export function isLadingLead(lead: {

@@ -72,6 +72,8 @@ export async function PATCH(req: NextRequest) {
   try {
     const body = await req.json();
     const { id, userId, note } = body;
+    // Ladekontakter går til ladekolonnen (23), andre til Oppfølging 1 (7).
+    const status = body.status === 23 ? 23 : 7;
 
     if (!id || !userId) {
       return NextResponse.json(
@@ -85,7 +87,7 @@ export async function PATCH(req: NextRequest) {
     const { error } = await supabase
       .from("leads")
       .update({
-        status: 7,
+        status,
         created_by: userId,
         note: note || null,
         updated_at: new Date().toISOString(),
