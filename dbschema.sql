@@ -213,6 +213,7 @@ CREATE TABLE public.leads (
   org_nr text,
   updated_price numeric,
   lead_source text,
+  lead_type text NOT NULL DEFAULT 'sol'::text CHECK (lead_type = ANY (ARRAY['sol'::text, 'lading'::text])),
   CONSTRAINT leads_pkey PRIMARY KEY (id),
   CONSTRAINT leads_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.teams(id),
   CONSTRAINT leads_installer_group_id_fkey FOREIGN KEY (installer_group_id) REFERENCES public.installer_groups(id),

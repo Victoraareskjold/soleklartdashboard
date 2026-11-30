@@ -58,6 +58,7 @@ import { getPanelWp } from "@/utils/getPanelWp";
 import AcitivitySection from "@/app/components/leads/AcitivitySection";
 import { toast } from "react-toastify";
 import { LEAD_STATUSES } from "@/constants/leadStatuses";
+import { LEAD_SOURCE_OPTIONS, isLadingLead } from "@/constants/leadSources";
 import { CLIENT_ROUTES } from "@/constants/routes";
 
 interface InputProps {
@@ -189,12 +190,8 @@ export default function LeadPage() {
   const [domain, setDomain] = useState("");
   const [leadSource, setLeadSource] = useState("");
 
-  const LEAD_SOURCES = [
-    { label: "Organic", value: "organic" },
-    { label: "Google", value: "google" },
-    { label: "Facebook", value: "facebook" },
-    { label: "Cold Calling", value: "coldcall" },
-  ];
+  const LEAD_SOURCES = LEAD_SOURCE_OPTIONS;
+  const [isLading, setIsLading] = useState(false);
 
   const [selectedEstimate, setSelectedEstimate] = useState<Estimate | null>(
     null,
@@ -300,6 +297,7 @@ export default function LeadPage() {
         setBirthDate(data.birth_date ?? "");
         setUpdatedPrice(data.updated_price ?? null);
         setLeadSource(data.lead_source ?? "");
+        setIsLading(isLadingLead(data));
       }),
       getEstimatesByLeadId(leadIdStr).then((data) => {
         setEstimates(data ?? []);
@@ -684,6 +682,13 @@ export default function LeadPage() {
               </select>
             </div>
           </div>
+
+          {isLading && (
+            <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-sky-100 px-3 text-xs font-semibold text-sky-800 ring-1 ring-inset ring-sky-200">
+              <Zap size={13} />
+              Lading (bedriftslading)
+            </span>
+          )}
 
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold text-muted">Kilde</span>

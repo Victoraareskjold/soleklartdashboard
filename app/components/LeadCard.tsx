@@ -1,5 +1,6 @@
 /* eslint-disable @next/next/no-img-element */
 import { LEAD_STATUSES } from "@/constants/leadStatuses";
+import { isLadingLead } from "@/constants/leadSources";
 import { CLIENT_ROUTES } from "@/constants/routes";
 import { Lead, LeadTask } from "@/lib/types";
 import Link from "next/link";
@@ -10,6 +11,7 @@ import {
   HomeIcon,
   MailIcon,
   PhoneIcon,
+  ZapIcon,
 } from "lucide-react";
 
 interface LeadCardProps {
@@ -65,6 +67,10 @@ const SOURCE_CONFIG: Record<string, { label: string; className: string }> = {
   google: {
     label: "Google",
     className: "bg-emerald-50 text-emerald-700 ring-emerald-100",
+  },
+  openai: {
+    label: "OpenAI",
+    className: "bg-indigo-50 text-indigo-700 ring-indigo-100",
   },
   organic: {
     label: "Organic",
@@ -167,6 +173,12 @@ export default function LeadCard({
         </div>
 
         <div className="mt-2.5 flex flex-wrap items-center gap-1">
+          {isLadingLead(lead) && (
+            <span className="inline-flex items-center gap-1 rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 ring-1 ring-inset ring-sky-200">
+              <ZapIcon size={11} />
+              Lading
+            </span>
+          )}
           <SourceBadge lead={lead} />
           <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">
             {isBusiness ? (

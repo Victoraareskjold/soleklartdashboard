@@ -88,6 +88,8 @@ export interface Lead {
   note?: string | null;
   updated_price: number | null;
   lead_source?: string | null;
+  /** "sol" eller "lading" (bedriftslading fra ladesiden) */
+  lead_type?: string | null;
   assigned_user?: { name: string } | null;
 }
 

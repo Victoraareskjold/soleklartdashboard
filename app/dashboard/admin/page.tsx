@@ -108,11 +108,13 @@ interface AdminStats {
     coldcall: number;
     google: number;
     facebook: number;
+    openai: number;
     organic: number;
   };
   valueBySource: {
     google: { signedValue: number; signedCount: number };
     facebook: { signedValue: number; signedCount: number };
+    openai: { signedValue: number; signedCount: number };
     organic: { signedValue: number; signedCount: number };
     coldcall: { signedValue: number; signedCount: number };
   };
@@ -430,6 +432,11 @@ export default function AdminDashboard() {
       name: "Facebook Ads",
       value: stats?.sourceDistribution?.facebook ?? 0,
       color: "#a3c4fb",
+    },
+    {
+      name: "OpenAI (ChatGPT)",
+      value: stats?.sourceDistribution?.openai ?? 0,
+      color: "#7c6cf2",
     },
     {
       name: "Organic",
@@ -1254,7 +1261,7 @@ export default function AdminDashboard() {
             )}
             <p className="mt-4 text-xs text-muted">
               Tapt = Ikke interessert + Nyhetsbrev · Kilde bestemt av
-              fbclid/gclid i merknaden
+              fbclid/gclid/oppref i merknaden
             </p>
           </Card>
 
@@ -1273,6 +1280,12 @@ export default function AdminDashboard() {
                   label: "Google",
                   color: "bg-brand",
                   bar: "bg-brand",
+                },
+                {
+                  key: "openai" as const,
+                  label: "OpenAI",
+                  color: "bg-[#7c6cf2]",
+                  bar: "bg-[#7c6cf2]",
                 },
                 {
                   key: "organic" as const,

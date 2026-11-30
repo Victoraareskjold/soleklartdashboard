@@ -101,22 +101,25 @@ export const FUNNEL_STAGES = [
 const INBOUND_SOURCES: { key: string; label: string }[] = [
   { key: "google", label: "Google" },
   { key: "facebook", label: "Facebook" },
+  { key: "openai", label: "OpenAI (ChatGPT)" },
   { key: "organic", label: "Organic" },
 ];
 
 /**
  * Detects if a lead is inbound (came via a web form) and which channel it's from.
  * Returns null for cold-call leads (no "Tracking:" section in note).
- * Priority: fbclid → gclid → organic
+ * Priority: oppref (OpenAI) → fbclid → gclid → organic. Nettsiden lagrer bare
+ * den siste klikk-ID-en, så i praksis finnes høyst én.
  */
 function parseInboundSource(note: string | null): string | null {
   if (!note || !note.includes("Tracking:")) return null;
+  if (/oppref:[ \t]*\S/.test(note)) return "openai";
   if (/fbclid:[ \t]*\S/.test(note)) return "facebook";
   if (/gclid:[ \t]*\S/.test(note)) return "google";
   return "organic";
 }
 
-const INBOUND_SOURCE_KEYS = new Set(["google", "facebook", "organic"]);
+const INBOUND_SOURCE_KEYS = new Set(["google", "facebook", "openai", "organic"]);
 
 function isInboundLead(lead: {
   note: string | null;
@@ -341,7 +344,7 @@ export async function GET(req: Request) {
     // - converted: reached "Vil ha tilbud" or pipeline beyond
     // - notInterested: status 3 or 16
     // - noAnswer: status 4 or 22
-    const INBOUND_SOURCE_KEYS = new Set(["google", "facebook", "organic"]);
+    const INBOUND_SOURCE_KEYS = new Set(["google", "facebook", "openai", "organic"]);
     const coldCallerAgg: Record<
       string,
       {
@@ -516,6 +519,7 @@ export async function GET(req: Request) {
       coldcall: 0,
       google: 0,
       facebook: 0,
+      openai: 0,
       organic: 0,
     };
     periodLeads.forEach((l) => {
@@ -525,6 +529,8 @@ export async function GET(req: Request) {
         sourceDistribution.facebook++;
       } else if (src === "google") {
         sourceDistribution.google++;
+      } else if (src === "openai") {
+        sourceDistribution.openai++;
       } else if (/^cold/i.test(src)) {
         sourceDistribution.coldcall++;
       } else {
@@ -540,6 +546,7 @@ export async function GET(req: Request) {
     > = {
       google: { signedValue: 0, signedCount: 0 },
       facebook: { signedValue: 0, signedCount: 0 },
+      openai: { signedValue: 0, signedCount: 0 },
       organic: { signedValue: 0, signedCount: 0 },
       coldcall: { signedValue: 0, signedCount: 0 },
     };
@@ -729,6 +736,7 @@ export async function GET(req: Request) {
       const sourceBuckets: Record<string, typeof leads> = {
         google: [],
         facebook: [],
+        openai: [],
         organic: [],
         coldcall: [],
       };
