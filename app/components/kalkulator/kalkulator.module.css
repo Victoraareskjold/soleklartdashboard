@@ -25,7 +25,8 @@
 .nav .active { background: #eaf0e4; color: var(--green); border-color: #d3dfca; }
 
 .main { padding: 22px 24px 48px; }
-.container { max-width: 1240px; margin: 0 auto; }
+/* Full bredde i alle faner (prisberegning, katalog, prisavtaler, regler), som estimatet på leaden */
+.container { max-width: none; margin: 0; }
 /* Estimat på leaden: bruk hele bredden og mindre luft */
 .full { max-width: none; }
 .embedded { background: transparent; border-radius: 12px; }

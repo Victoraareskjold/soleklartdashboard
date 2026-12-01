@@ -75,7 +75,7 @@ interface KalkulatorProps {
   /** Overstyrer lagring (f.eks. «Opprett estimat» på leaden). Ellers lagres et utkast. */
   onSave?: (draft: QuoteDraft, result: CalcResult) => Promise<void>;
   saveLabel?: string;
-  /** Bruk hele bredden (estimat på leaden) i stedet for maks 1240 px */
+  /** Estimat på leaden: mindre luft (alle faner bruker nå hele bredden) */
   fullWidth?: boolean;
   /** Estimat: Sum og Kundepris kan skrives inn direkte per linje (blir fast salgsbeløp) */
   editableTotals?: boolean;
