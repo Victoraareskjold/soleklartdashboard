@@ -597,6 +597,43 @@ export const duplicateTariff = (id: string, installerGroupId: string, name?: str
 export const geocodeAddress = (address: string) =>
   calcRequest<{ address: string; lat: number; lon: number; municipality: string; priceArea: PriceArea | null }>(`${base}/geocode`, "POST", { address });
 
+export interface SpotGap {
+  from: string;
+  to: string;
+  days: number;
+  /** før = før kilden starter, fremtid = ikke publisert ennå, mangler = kilden har ikke døgnet */
+  reason: "før" | "fremtid" | "mangler";
+}
+
+export interface SpotStatus {
+  source: string;
+  sourceUrl: string;
+  sourceNote: string;
+  priceArea: PriceArea;
+  priceAreaSource: "valgt" | "adresse";
+  periodLabel: string;
+  /** Hele kalenderår kilden har data for, nyeste først */
+  years: number[];
+  coverage: {
+    from: string;
+    to: string;
+    days: number;
+    coveredDays: number;
+    firstDay: string | null;
+    lastDay: string | null;
+    partialDays: string[];
+    gaps: SpotGap[];
+    complete: boolean;
+  };
+  fetched: number;
+  unavailable: number;
+  fetchedAt: string | null;
+}
+
+/** Spotprisene for perioden: status (bare lagret), hent (det som mangler) eller oppdater (alt på nytt). */
+export const getSpotPrices = (body: { period: BusinessSettings["period"]; priceArea: PriceArea | null; address: string; mode: "status" | "hent" | "oppdater" }) =>
+  calcRequest<SpotStatus>(`${base}/spot-prices`, "POST", body);
+
 export interface TariffCandidate {
   productId: string;
   area: string;

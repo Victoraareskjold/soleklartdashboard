@@ -51,6 +51,9 @@ import {
   type TariffSuggestion,
   isGridDefinition,
   suggestTariff,
+  getSpotPrices,
+  type SpotGap,
+  type SpotStatus,
 } from "@/lib/naeringApi";
 import type { Roof } from "../SolarDataView";
 import { Dialog } from "./Dialog";
@@ -91,7 +94,6 @@ const COMPASS_OPTS = [
 ];
 const COMPASS = (az: number) => ["nord", "nordøst", "øst", "sørøst", "sør", "sørvest", "vest", "nordvest"][Math.round((((az % 360) + 360) % 360) / 45) % 8];
 const lastFullYear = new Date().getFullYear() - 1;
-const YEARS = Array.from({ length: lastFullYear - 2022 + 1 }, (_, i) => lastFullYear - i);
 
 /** Takflater fra solkartet. Flate tak (< 5°) regnes med 15° stativ, som i solkartet. */
 function surfacesFromRoofs(roofs: Roof[] = []): Surface[] {
@@ -221,11 +223,11 @@ function F({ label, help, more, hint, wide, children }: { label: string; help?: 
 
 type GroupKey = "bygg" | "anlegg" | "strom" | "okonomi" | "kontroll";
 const GROUP_FIELDS: Record<GroupKey, (f: string) => boolean> = {
-  bygg: (f) => ["forbruk", "sted", "periode", "mål", "lading"].includes(f) || f.startsWith("måler:"),
+  bygg: (f) => ["forbruk", "mål", "lading"].includes(f) || f.startsWith("måler:"),
   anlegg: (f) => ["takflater", "produksjon", "batteri"].includes(f),
   strom: (f) => ["tariff", "elavgift", "avtaler"].includes(f),
   okonomi: (f) => f === "økonomi",
-  kontroll: (f) => f === "kilder",
+  kontroll: (f) => ["kilder", "periode", "sted"].includes(f),
 };
 
 /** Én av de fem gruppene. Lukket gruppe viser en kort oppsummering. */
@@ -620,7 +622,7 @@ export default function Naeringsanalyse({ leadId, installerGroupId, draft, kwp, 
         <div>
           <h2>Næringsanalyse – lønnsomhet time for time</h2>
           <div className={`${s.small} ${s.muted}`}>
-            Følger estimatet og låses når estimatet opprettes. {saveState === "lagret" ? "Lagret." : saveState === "lagrer" ? "Lagrer …" : "Ulagrede endringer."}
+            Låses sammen med estimatet. {saveState === "lagret" ? "Lagret." : saveState === "lagrer" ? "Lagrer …" : "Ulagrede endringer."}
           </div>
         </div>
         <span className={s.inline}>
@@ -644,15 +646,14 @@ export default function Naeringsanalyse({ leadId, installerGroupId, draft, kwp, 
       <div className={s.panelbody}>
         {hasBattery && (
           <div className={`${s.notice} ${s.info}`}>
-            Tilbudet inneholder batteri. Analysen regner tre alternativer: solceller alene, med batteri på grunnstyring og med smart prisstyring. Se batterikortet
-            under «Anlegget».
+            Tilbudet har batteri. Analysen sammenligner solceller alene, batteri med grunnstyring og batteri med smart prisstyring.
           </div>
         )}
 
         {/* ================= 1 Bygget og perioden */}
         <Group
           n={1}
-          title="Bygget og perioden"
+          title="Bygget og forbruket"
           open={open.bygg}
           onToggle={() => setOpen((o) => ({ ...o, bygg: !o.bygg }))}
           moreOpen={more.bygg}
@@ -660,8 +661,8 @@ export default function Naeringsanalyse({ leadId, installerGroupId, draft, kwp, 
           issues={groupIssues("bygg")}
           summary={
             <>
-              {typeInfo.label} · {periodText} · {consumptionLabel}
-              {st.consumption.level === 1 && st.consumption.annualKwh ? ` ${kwh(st.consumption.annualKwh)}` : ""} · {st.location.priceArea ?? "prisområde fra adresse"}
+              {typeInfo.label} · {consumptionLabel}
+              {st.consumption.level === 1 && st.consumption.annualKwh ? ` ${kwh(st.consumption.annualKwh)}` : ""}
               {st.otherMeters.length ? ` · ${st.otherMeters.length + 1} målere` : ""}
               {st.charging.enabled && st.charging.chargers.length ? " · lading" : ""}
             </>
@@ -725,24 +726,6 @@ export default function Naeringsanalyse({ leadId, installerGroupId, draft, kwp, 
                   </div>
                 )}
               </div>
-              <F
-                label="Prisområde"
-                help="Området som bestemmer spotprisen, f.eks. NO1. Foreslås fra adressen. Dette er ikke det samme som nettselskap."
-                hint={st.location.priceAreaSource === "foreslått" ? "Foreslått fra adressen – kontroller." : "Valgt manuelt."}
-              >
-                <select
-                  className={s.input}
-                  value={st.location.priceArea ?? ""}
-                  onChange={(e) => update((x) => ({ ...x, location: { ...x.location, priceArea: (e.target.value || null) as PriceArea | null, priceAreaSource: e.target.value ? "valgt" : "foreslått" } }))}
-                >
-                  <option value="">Foreslå fra adresse</option>
-                  {(["NO1", "NO2", "NO3", "NO4", "NO5"] as const).map((a) => (
-                    <option key={a} value={a}>
-                      {a}
-                    </option>
-                  ))}
-                </select>
-              </F>
               <F
                 label="Målepunkt-ID"
                 help="Identifikatoren for strømtilknytningen (18 siffer), fra faktura eller strømportal."
@@ -908,13 +891,8 @@ export default function Naeringsanalyse({ leadId, installerGroupId, draft, kwp, 
             <F
               wide
               label="Adresse"
-              help="Adressen til bygget som skal få anlegget. Brukes til solsimuleringen og forslag til prisområde."
-              more="Kontroller karttreffet ved usikker adresse. Prisområdet sier ikke hvilket nettselskap kunden har."
-              hint={
-                st.location.lat != null
-                  ? `Kartpunkt ${nf(st.location.lat, 4)}, ${nf(st.location.lon ?? 0, 4)}${st.location.priceArea ? ` · prisområde ${st.location.priceArea}${st.location.priceAreaSource === "foreslått" ? " (foreslått – kontroller)" : ""}` : ""}`
-                  : "Trykk «Finn» for å kontrollere karttreffet."
-              }
+              help="Brukes til solsimuleringen, forslag til prisområde og forslag til nettselskap."
+              hint={st.location.lat != null ? `Kartpunkt ${nf(st.location.lat, 4)}, ${nf(st.location.lon ?? 0, 4)}` : "Trykk «Finn» for å kontrollere karttreffet."}
             >
               <span className={s.inline} style={{ width: "100%" }}>
                 <input
@@ -944,77 +922,6 @@ export default function Naeringsanalyse({ leadId, installerGroupId, draft, kwp, 
                 >
                   Finn
                 </button>
-              </span>
-            </F>
-            <F
-              label="Analyseår"
-              help="Året (eller delen av året) som skal undersøkes. Priser, forbruk, værgrunnlag og tariffperioder knyttes til denne perioden."
-              more="Egendefinert periode: f.eks. 14.3.–13.3. når kundens målefil dekker det. 12 måneder gir også økonomi over levetiden; kortere perioder vises som de er, ikke oppskalert."
-              hint="Resultatet svarer på: «Hva ville anlegget ha spart i denne perioden?»"
-            >
-              <span className={s.inline}>
-                <select
-                  className={s.input}
-                  aria-label="Periode"
-                  value={st.period.kind}
-                  onChange={(e) => {
-                    const now = new Date();
-                    const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-                    const yesterday = new Date(now.getTime() - 86_400_000);
-                    const yearAgo = new Date(yesterday.getTime() - 364 * 86_400_000);
-                    update((x) => ({
-                      ...x,
-                      period:
-                        e.target.value === "år"
-                          ? { kind: "år", year: lastFullYear }
-                          : e.target.value === "hittil"
-                            ? { kind: "hittil", year: now.getFullYear(), toMonth: now.getMonth() + 1, toDay: Math.max(1, now.getDate() - 1) }
-                            : { kind: "egendefinert", year: yearAgo.getFullYear(), from: iso(yearAgo), to: iso(yesterday) },
-                    }));
-                  }}
-                >
-                  <option value="år">Helt år</option>
-                  <option value="hittil">Hittil i år</option>
-                  <option value="egendefinert">Egendefinert (inntil 12 mnd)</option>
-                </select>
-                {st.period.kind === "egendefinert" ? (
-                  <>
-                    <input
-                      type="date"
-                      aria-label="Fra og med"
-                      className={s.input}
-                      value={st.period.from}
-                      onChange={(e) => e.target.value && update((x) => ({ ...x, period: { ...(x.period as { kind: "egendefinert"; year: number; from: string; to: string }), from: e.target.value, year: Number(e.target.value.slice(0, 4)) } }))}
-                    />
-                    –
-                    <input
-                      type="date"
-                      aria-label="Til og med"
-                      className={s.input}
-                      value={st.period.to}
-                      onChange={(e) => e.target.value && update((x) => ({ ...x, period: { ...(x.period as { kind: "egendefinert"; year: number; from: string; to: string }), to: e.target.value } }))}
-                    />
-                  </>
-                ) : st.period.kind === "år" ? (
-                  <select className={s.input} aria-label="År" value={st.period.year} onChange={(e) => update((x) => ({ ...x, period: { kind: "år", year: Number(e.target.value) } }))}>
-                    {YEARS.map((y) => (
-                      <option key={y} value={y}>
-                        {y}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="date"
-                    aria-label="Til og med"
-                    className={s.input}
-                    value={st.period.kind === "hittil" ? `${st.period.year}-${String(st.period.toMonth).padStart(2, "0")}-${String(st.period.toDay).padStart(2, "0")}` : ""}
-                    onChange={(e) => {
-                      const [y, m, d] = e.target.value.split("-").map(Number);
-                      if (y && m && d) update((x) => ({ ...x, period: { kind: "hittil", year: y, toMonth: m, toDay: d } }));
-                    }}
-                  />
-                )}
               </span>
             </F>
             <F
@@ -1799,37 +1706,51 @@ export default function Naeringsanalyse({ leadId, installerGroupId, draft, kwp, 
           </p>
         </Group>
 
-        {/* ================= 5 Kontroll og resultat */}
+        {/* ================= 5 Priser og beregning */}
         <Group
           n={5}
-          title="Kontroll og beregning"
+          title="Priser og beregning"
           open={open.kontroll}
           onToggle={() => setOpen((o) => ({ ...o, kontroll: !o.kontroll }))}
           issues={groupIssues("kontroll")}
-          summary={run ? `Beregnet ${new Date(run.summary.calculatedAt).toLocaleString("nb-NO", { dateStyle: "short", timeStyle: "short" })}` : "Ikke beregnet"}
+          summary={`Spotpriser ${periodText} · ${tariff ? tariff.name : "ingen tariff"} · ${run ? `beregnet ${new Date(run.summary.calculatedAt).toLocaleString("nb-NO", { dateStyle: "short", timeStyle: "short" })}` : "ikke beregnet"}`}
         >
-          <ul className={s.basislist}>
+          <PriceBasis
+            period={st.period}
+            priceArea={st.location.priceArea}
+            priceAreaSource={st.location.priceAreaSource}
+            address={st.location.address}
+            tariff={tariff}
+            scenario={st.meteringPoint.tariffScenario}
+            confirmed={st.meteringPoint.tariffConfirmed}
+            onPeriod={(p) => update((x) => ({ ...x, period: p }))}
+            onPriceArea={(a) => update((x) => ({ ...x, location: { ...x.location, priceArea: a, priceAreaSource: a ? "valgt" : "foreslått" } }))}
+            onEditTariff={() => {
+              setOpen((o) => ({ ...o, strom: true }));
+              setTimeout(() => {
+                const el = document.getElementById("na-tariff");
+                el?.scrollIntoView({ behavior: "smooth", block: "center" });
+                el?.focus();
+              }, 50);
+            }}
+            flush={flush}
+          />
+          <ul className={s.basislist} style={{ marginTop: 12 }}>
             <li>
               <SourcePill type={st.consumption.level === 3 ? "måledata" : "antatt"} /> Forbruk: {consumptionLabel}
               {st.otherMeters.length ? ` + ${st.otherMeters.length} målere` : ""}
               {st.charging.enabled && st.charging.chargers.length && !st.charging.inConsumption ? " + lading (anslag)" : ""}
             </li>
             <li>
-              <SourcePill type={st.production.source === "pvgis" ? "simulert" : "oppgitt"} /> Solproduksjon: {st.production.source === "pvgis" ? "PVGIS-simulering" : "leverandørens fil"}
+              <SourcePill type={st.production.source === "pvgis" ? "simulert" : "oppgitt"} /> Solproduksjon: {st.production.source === "pvgis" ? "PVGIS" : "leverandørens fil"}
               {st.production.surfaces.some((f) => f.assumed) ? " med eksempel-takflate" : ""}
-            </li>
-            <li>
-              <SourcePill type="markedspriser" /> Spotpriser {st.location.priceArea ?? "(prisområde fra adresse)"} {periodText}
-            </li>
-            <li>
-              <SourcePill type={tariff ? (tariff.isManual ? "oppgitt" : "tariffregister") : "antatt"} confirmed={st.meteringPoint.tariffConfirmed} /> Nettleie: {tariff ? tariff.name : "ingen tariff valgt"}
             </li>
             <li>
               <SourcePill type={st.meteringPoint.elavgift.taxStatus === "ukjent" ? "antatt" : "oppgitt"} /> Elavgift: {st.meteringPoint.elavgift.taxStatus}
             </li>
             {batteryOn && (
               <li>
-                <SourcePill type={qb ? "oppgitt" : "antatt"} /> Batteri: {qb?.label ?? "fra tilbudet / manuelle verdier"} – grunnstyring og smart prisstyring
+                <SourcePill type={qb ? "oppgitt" : "antatt"} /> Batteri: {qb?.label ?? "fra tilbudet / manuelle verdier"}
               </li>
             )}
           </ul>
@@ -1842,14 +1763,11 @@ export default function Naeringsanalyse({ leadId, installerGroupId, draft, kwp, 
                   Grunnlaget er endret – beregn på nytt.
                 </strong>
               ) : (
-                <>
-                  «Beregn analyse» lagrer skjemaet og regner med verdiene som vises og tilbudet slik det står nå. «Oppdater kildedata» henter spotpriser og
-                  PVGIS på nytt – ikke tariffregisteret. Sendte tilbud endres aldri.
-                </>
+                <>Regner med skjemaet og tilbudet slik de står nå. Sendte tilbud endres ikke.</>
               )}
             </span>
             <span className={s.inline}>
-              <button type="button" className={s.btn} disabled={running} onClick={() => doRun(true)} title="Henter spotpriser og PVGIS-simulering på nytt. Tariffregisteret oppdateres ikke.">
+              <button type="button" className={s.btn} disabled={running} onClick={() => doRun(true)} title="Henter spotpriser og solsimulering (PVGIS) på nytt før beregningen. Tariffregisteret endres ikke.">
                 Oppdater kildedata
               </button>
               <button type="button" className={`${s.btn} ${s.primary}`} disabled={running} onClick={() => doRun(false)}>
@@ -2110,6 +2028,326 @@ function Issues({ issues }: { issues: QualityReport["issues"] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+// ---------------------------------------------------------------- prisgrunnlag (spotpriser + nettleie)
+
+type Period = BusinessSettings["period"];
+const noDate = (iso: string) => {
+  const [y, m, d] = iso.split("-");
+  return `${Number(d)}.${Number(m)}.${y}`;
+};
+const osloIso = (d = new Date()) => d.toLocaleDateString("sv-SE", { timeZone: "Europe/Oslo" });
+/** Hittil i år: til og med i går (siste hele døgn). */
+const yesterdayPeriod = (): Period => {
+  const [y, m, d] = osloIso(new Date(Date.now() - 86_400_000)).split("-").map(Number);
+  const thisYear = Number(osloIso().slice(0, 4));
+  // 1. januar: i går var i fjor, bruk 1.1. i år
+  return y === thisYear ? { kind: "hittil", year: y, toMonth: m, toDay: d } : { kind: "hittil", year: thisYear, toMonth: 1, toDay: 1 };
+};
+/** Spotpriskilden har data fra 1.12.2021, så første hele år er 2022. Lista fra tjenesten brukes når den er hentet. */
+const SPOT_YEARS_FALLBACK = Array.from({ length: Number(osloIso().slice(0, 4)) - 2022 }, (_, i) => Number(osloIso().slice(0, 4)) - 1 - i);
+
+/** Hvilke satser tariffen gir for perioden. */
+function tariffForPeriod(tariff: Tariff | undefined, period: Period, scenario: boolean) {
+  if (!tariff) return { ok: false, main: "Ingen tariff valgt", detail: "Velg nettariff under «Strøm og nettleie».", years: "" };
+  const g = isGridDefinition(tariff.definition) ? tariff.definition : null;
+  const [from, to] = PERIOD_RANGE(period);
+  const covers = tariff.validFrom <= from && (tariff.validTo == null || tariff.validTo >= to);
+  const years = g ? `${g.coveredYear}` : `${tariff.validFrom.slice(0, 4)}${tariff.validTo && tariff.validTo.slice(0, 4) !== tariff.validFrom.slice(0, 4) ? `–${tariff.validTo.slice(0, 4)}` : ""}`;
+  const name = g ? tariff.name : `${tariff.gridOwner} – ${tariff.name}`;
+  if (covers) return { ok: true, main: name, detail: `Satser for ${years}, dekker hele perioden.`, years };
+  if (scenario) return { ok: true, main: name, detail: `Satser for ${years}, brukt som anslag for perioden.`, years };
+  return { ok: false, main: name, detail: `Satsene gjelder ${years} og dekker ikke perioden. Velg «Bruk ${years}-satser som anslag» under «Strøm og nettleie».`, years };
+}
+
+const dayDiff = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+/** Dekningen i rekkefølge, til stripen over datoene. */
+function coverSegments(c: SpotStatus["coverage"]) {
+  const out: { kind: "ok" | "mangler" | "fremtid"; days: number }[] = [];
+  let cursor = c.from;
+  for (const g of [...c.gaps].sort((a, b) => a.from.localeCompare(b.from))) {
+    const ok = dayDiff(cursor, g.from);
+    if (ok > 0) out.push({ kind: "ok", days: ok });
+    out.push({ kind: g.reason === "fremtid" ? "fremtid" : "mangler", days: g.days });
+    cursor = osloIso(new Date(Date.parse(`${g.to}T12:00:00Z`) + 86_400_000));
+  }
+  const rest = dayDiff(cursor, c.to) + 1;
+  if (rest > 0) out.push({ kind: "ok", days: rest });
+  return out;
+}
+
+function PriceBasis({
+  period,
+  priceArea,
+  priceAreaSource,
+  address,
+  tariff,
+  scenario,
+  confirmed,
+  onPeriod,
+  onPriceArea,
+  onEditTariff,
+  flush,
+}: {
+  period: Period;
+  priceArea: PriceArea | null;
+  priceAreaSource: "foreslått" | "valgt";
+  address: string;
+  tariff: Tariff | undefined;
+  scenario: boolean;
+  confirmed: boolean;
+  onPeriod: (p: Period) => void;
+  onPriceArea: (a: PriceArea | null) => void;
+  onEditTariff: () => void;
+  flush: () => Promise<void>;
+}) {
+  const [spot, setSpot] = useState<SpotStatus | null>(null);
+  const [busy, setBusy] = useState<"status" | "hent" | "oppdater" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const key = JSON.stringify([period, priceArea, priceArea ? "" : address]);
+  const req = useRef(0);
+  const fetching = useRef(false);
+
+  const load = useCallback(
+    async (mode: "status" | "hent" | "oppdater", p: Period = period) => {
+      // En henting pågår: statusen kommer med svaret fra hentingen
+      if (mode === "status" && fetching.current) return;
+      if (mode !== "status") fetching.current = true;
+      const n = ++req.current;
+      setBusy(mode);
+      setError(null);
+      try {
+        const r = await getSpotPrices({ period: p, priceArea, address, mode });
+        if (n === req.current) setSpot(r);
+        if (mode !== "status" && r.unavailable) toast.warn(`Kilden hadde ikke priser for ${r.unavailable} døgn.`);
+      } catch (e) {
+        if (n === req.current) {
+          setSpot(null);
+          setError((e as Error).message);
+        }
+      } finally {
+        if (mode !== "status") fetching.current = false;
+        if (n === req.current) setBusy(null);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key],
+  );
+  // Vis det som allerede er lagret når perioden eller prisområdet endres
+  useEffect(() => {
+    const t = setTimeout(() => load("status"), 300);
+    return () => clearTimeout(t);
+  }, [load]);
+
+  const years = spot?.years.length ? spot.years : SPOT_YEARS_FALLBACK;
+  const thisYear = Number(osloIso().slice(0, 4));
+  const fetchNow = async (mode: "hent" | "oppdater") => {
+    // «Hittil i år» flyttes frem til i går før henting, så prisene alltid er så nye som mulig
+    let p = period;
+    if (p.kind === "hittil" && p.year === thisYear) {
+      const y = yesterdayPeriod();
+      if (JSON.stringify(y) !== JSON.stringify(p)) {
+        p = y;
+        onPeriod(y);
+        await flush();
+      }
+    }
+    await load(mode, p);
+  };
+
+  const c = spot?.coverage;
+  const missing = c ? c.gaps.filter((g) => g.reason !== "fremtid") : [];
+  const future = c ? c.gaps.filter((g) => g.reason === "fremtid") : [];
+  const state: "ukjent" | "tom" | "ok" | "delvis" = !c ? "ukjent" : c.coveredDays === 0 ? "tom" : c.complete ? "ok" : "delvis";
+  const t = tariffForPeriod(tariff, period, scenario);
+  const spotYear = period.kind === "år" ? `${period.year}` : period.kind === "hittil" ? `${period.year} t.o.m. ${period.toDay}.${period.toMonth}.` : `${noDate(period.from)}–${noDate(period.to)}`;
+  const gapText = (g: SpotGap) => (g.from === g.to ? noDate(g.from) : `${noDate(g.from)}–${noDate(g.to)}`);
+
+  return (
+    <div>
+      <span className={s.fieldlabel}>
+        Spotpriser for
+        <Help
+          text="Perioden analysen regner på. Forbruk, solproduksjon og nettleie regnes for de samme datoene."
+          more="Et helt år gir også økonomi over levetiden. Hittil i år viser hva anlegget ville ha spart så langt, uten oppskalering."
+        />
+      </span>
+      <div className={s.chips} role="radiogroup" aria-label="Spotpriser for">
+        <button type="button" role="radio" aria-checked={period.kind === "hittil"} className={`${s.chip} ${period.kind === "hittil" ? s.chipon : ""}`} onClick={() => onPeriod(yesterdayPeriod())}>
+          Hittil i år {thisYear}
+        </button>
+        {years.map((y) => {
+          const on = period.kind === "år" && period.year === y;
+          return (
+            <button key={y} type="button" role="radio" aria-checked={on} className={`${s.chip} ${on ? s.chipon : ""}`} onClick={() => onPeriod({ kind: "år", year: y })}>
+              {y}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          role="radio"
+          aria-checked={period.kind === "egendefinert"}
+          className={`${s.chip} ${period.kind === "egendefinert" ? s.chipon : ""}`}
+          onClick={() => {
+            if (period.kind === "egendefinert") return;
+            const to = osloIso(new Date(Date.now() - 86_400_000));
+            const from = osloIso(new Date(Date.now() - 365 * 86_400_000));
+            onPeriod({ kind: "egendefinert", year: Number(from.slice(0, 4)), from, to });
+          }}
+        >
+          Egendefinert
+        </button>
+      </div>
+      {period.kind === "egendefinert" && (
+        <div className={s.inline} style={{ marginTop: 6 }}>
+          <input type="date" aria-label="Fra og med" className={s.input} value={period.from} onChange={(e) => e.target.value && onPeriod({ ...period, from: e.target.value, year: Number(e.target.value.slice(0, 4)) })} />–
+          <input type="date" aria-label="Til og med" className={s.input} value={period.to} onChange={(e) => e.target.value && onPeriod({ ...period, to: e.target.value })} />
+          <span className={`${s.small} ${s.muted}`}>Inntil 12 måneder, f.eks. når kundens målefil går over et årsskifte.</span>
+        </div>
+      )}
+
+      <div className={s.pricebasis}>
+        {/* ---- Spotpriser */}
+        <div className={`${s.pricecard} ${state === "ok" ? s.pricecard_ok : state === "ukjent" ? "" : state === "delvis" ? s.pricecard_warn : s.pricecard_err}`}>
+          <h4>
+            Spotpriser
+            <span className={`${s.pill} ${state === "ok" ? s.st_measured : state === "delvis" ? s.st_assumed : state === "tom" ? s.st_error : ""}`}>
+              {busy === "hent" || busy === "oppdater" ? "Henter …" : state === "ok" ? "Hentet" : state === "delvis" ? "Mangler noe" : state === "tom" ? "Ikke hentet" : busy ? "Sjekker …" : "Ukjent"}
+            </span>
+          </h4>
+          <div className={s.pricemain}>
+            {spot ? spot.priceArea : (priceArea ?? "–")} · {spotYear}
+          </div>
+          {c && (
+            <>
+              <div className={s.coverbar} aria-hidden title="Grønt = priser, rødt = mangler, grått = ikke publisert ennå">
+                {coverSegments(c).map((seg, i) => (
+                  <i key={i} className={seg.kind === "mangler" ? s.gap : seg.kind === "fremtid" ? s.future : undefined} style={{ width: `${(seg.days / c.days) * 100}%` }} />
+                ))}
+              </div>
+              <dl className={s.pricerows}>
+                <dt>Dekker</dt>
+                <dd>
+                  {c.firstDay && c.lastDay ? (
+                    <>
+                      <strong>
+                        {noDate(c.firstDay)}–{noDate(c.lastDay)}
+                      </strong>{" "}
+                      ({nf(c.coveredDays)} av {nf(c.days)} døgn)
+                    </>
+                  ) : (
+                    "Ingen priser lagret for perioden"
+                  )}
+                </dd>
+                {period.kind === "hittil" && c.lastDay && (
+                  <>
+                    <dt>Hentet til</dt>
+                    <dd>
+                      <strong>{noDate(c.lastDay)}</strong>
+                    </dd>
+                  </>
+                )}
+                <dt>Prisområde</dt>
+                <dd>
+                  <select
+                    className={s.input}
+                    style={{ padding: "1px 4px", fontSize: 12 }}
+                    aria-label="Prisområde"
+                    value={priceArea ?? ""}
+                    onChange={(e) => onPriceArea((e.target.value || null) as PriceArea | null)}
+                  >
+                    <option value="">{spot && spot.priceAreaSource === "adresse" ? `${spot.priceArea} (fra adressen)` : "Fra adressen"}</option>
+                    {(["NO1", "NO2", "NO3", "NO4", "NO5"] as const).map((a) => (
+                      <option key={a} value={a}>
+                        {a}
+                      </option>
+                    ))}
+                  </select>
+                  {priceAreaSource === "foreslått" && !priceArea && <span className={`${s.small} ${s.muted}`}> kontroller</span>}
+                </dd>
+                <dt>Kilde</dt>
+                <dd>
+                  <a href={spot?.sourceUrl ?? "https://www.hvakosterstrommen.no/strompris-api"} target="_blank" rel="noreferrer">
+                    {spot?.source ?? "hvakosterstrommen.no"}
+                  </a>{" "}
+                  <span className={s.muted}>(ENTSO-E, i NOK eks. mva.)</span>
+                </dd>
+                {spot?.fetchedAt && (
+                  <>
+                    <dt>Sist hentet</dt>
+                    <dd>{new Date(spot.fetchedAt).toLocaleString("nb-NO", { dateStyle: "short", timeStyle: "short" })}</dd>
+                  </>
+                )}
+              </dl>
+              {missing.length > 0 && (
+                <div className={`${s.small} ${s.issueerr}`} role="alert">
+                  Mangler priser for {nf(missing.reduce((a, g) => a + g.days, 0))} døgn: {missing.slice(0, 4).map(gapText).join(", ")}
+                  {missing.length > 4 ? ` og ${missing.length - 4} perioder til` : ""}.
+                  {missing.some((g) => g.reason === "før") ? " Kilden har priser fra 1.12.2021." : state === "tom" ? "" : " Trykk «Hent spotpriser»."}
+                </div>
+              )}
+              {future.length > 0 && (
+                <div className={`${s.small} ${s.issuewarn}`}>
+                  Perioden går til {noDate(c.to)}. Priser etter i dag finnes ikke ennå, velg en periode som er over.
+                </div>
+              )}
+              {c.partialDays.length > 0 && (
+                <div className={`${s.small} ${s.issuewarn}`}>
+                  Ufullstendige døgn hos kilden: {c.partialDays.slice(0, 3).map(noDate).join(", ")}
+                  {c.partialDays.length > 3 ? ` (+${c.partialDays.length - 3})` : ""}. Beregningen stopper hvis timene trengs.
+                </div>
+              )}
+            </>
+          )}
+          {error && <div className={`${s.small} ${s.issueerr}`}>{error}</div>}
+          <div className={s.inline} style={{ flexWrap: "wrap", marginTop: 2 }}>
+            <button type="button" className={`${s.btn} ${state === "ok" ? "" : s.primary} ${s.small2}`} disabled={busy != null} onClick={() => fetchNow("hent")}>
+              {busy === "hent" ? "Henter …" : state === "ok" ? "Hent nyeste" : "Hent spotpriser"}
+            </button>
+            {state !== "tom" && state !== "ukjent" && (
+              <button type="button" className={`${s.btn} ${s.ghost} ${s.small2}`} disabled={busy != null} onClick={() => fetchNow("oppdater")} title="Henter alle døgn i perioden på nytt fra kilden">
+                Hent alt på nytt
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* ---- Nettleie */}
+        <div className={`${s.pricecard} ${t.ok ? s.pricecard_ok : s.pricecard_err}`}>
+          <h4>
+            Nettleie
+            <span className={`${s.pill} ${!tariff ? s.st_error : confirmed ? s.st_measured : s.st_assumed}`}>{!tariff ? "Mangler" : confirmed ? "Kontrollert" : "Ikke kontrollert"}</span>
+          </h4>
+          <div className={s.pricemain}>{t.main}</div>
+          {tariff && (
+            <dl className={s.pricerows}>
+              <dt>Satser</dt>
+              <dd>
+                <strong>{t.years}</strong>
+              </dd>
+              <dt>Nettselskap</dt>
+              <dd>{tariff.gridOwner}</dd>
+              <dt>Kundegruppe</dt>
+              <dd>{tariff.customerGroup}</dd>
+            </dl>
+          )}
+          <div className={`${s.small} ${t.ok ? s.muted : s.issueerr}`}>{t.detail}</div>
+          <div>
+            <button type="button" className={`${s.btn} ${s.ghost} ${s.small2}`} onClick={onEditTariff}>
+              {tariff ? "Endre tariff" : "Velg tariff"}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className={s.pricesummary}>
+        Analysen bruker <strong>spotpriser for {spotYear}</strong> ({spot?.priceArea ?? priceArea ?? "prisområde fra adressen"}) sammen med{" "}
+        <strong>{tariff ? `nettariffen for ${t.years}` : "ingen nettariff"}</strong>.
+      </div>
+    </div>
   );
 }
 
