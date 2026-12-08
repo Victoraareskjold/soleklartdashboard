@@ -21,16 +21,21 @@ export const createLeadNote = async (
   content: string,
   source: "note" | "comment",
   noteId?: string,
+  category?: string | null,
 ): Promise<Note> => {
+  const insert: Record<string, unknown> = {
+    lead_id: leadId,
+    user_id: userId,
+    content,
+    source,
+    note_id: source === "comment" ? noteId : null,
+  };
+  // Kategori sendes bare når den er satt, så eldre databaser uten kolonnen fortsatt fungerer
+  if (source === "note" && category) insert.category = category;
+
   const { data: note, error } = await client
     .from("lead_notes")
-    .insert({
-      lead_id: leadId,
-      user_id: userId,
-      content,
-      source,
-      note_id: source === "comment" ? noteId : null,
-    })
+    .insert(insert)
     .select("*, user:user_id(name)")
     .single();
 

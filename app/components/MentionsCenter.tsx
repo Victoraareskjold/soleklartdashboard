@@ -14,8 +14,11 @@ export default function MentionsCenter({ onClose }: { onClose: () => void }) {
   type SimpleNote = {
     id: string;
     lead_id: string;
+    note_id?: string | null;
     content: string;
     created_at: string;
+    author?: string;
+    leadName?: string;
   };
 
   useEffect(() => {
@@ -28,7 +31,7 @@ export default function MentionsCenter({ onClose }: { onClose: () => void }) {
       const { data: noteTags, error: noteError } = await supabase
         .from("lead_note_tags")
         .select(
-          "id, created_at, note:note_id(id, content, created_at, lead_id, user:user_id(name))"
+          "id, created_at, note:note_id(id, content, created_at, lead_id, note_id, user:user_id(name), lead:lead_id(person_info, company))"
         )
         .eq("user_id", user.id)
         .not("note_id", "is", null);
@@ -37,12 +40,25 @@ export default function MentionsCenter({ onClose }: { onClose: () => void }) {
 
       const notes: SimpleNote[] = (noteTags ?? [])
         .flatMap((t) => t.note ?? []) // t.note er et array
-        .map((n) => ({
-          id: n.id,
-          lead_id: n.lead_id,
-          content: n.content,
-          created_at: n.created_at,
-        }))
+        .map((n) => {
+          const one = <T,>(v: T | T[] | null | undefined) =>
+            Array.isArray(v) ? v[0] : (v ?? undefined);
+          const author = one(n.user as { name: string } | { name: string }[]);
+          const lead = one(
+            n.lead as
+              | { person_info: string | null; company: string | null }
+              | { person_info: string | null; company: string | null }[],
+          );
+          return {
+            id: n.id,
+            lead_id: n.lead_id,
+            note_id: n.note_id,
+            content: n.content,
+            created_at: n.created_at,
+            author: author?.name,
+            leadName: lead?.company || lead?.person_info || undefined,
+          };
+        })
         .sort(
           (a, b) =>
             new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
@@ -56,8 +72,20 @@ export default function MentionsCenter({ onClose }: { onClose: () => void }) {
 
   const handleGoToLead = (note: SimpleNote) => {
     onClose();
-    router.push(`${CLIENT_ROUTES.LEADS}/${note.lead_id}?tab=Merknader`);
+    router.push(
+      `${CLIENT_ROUTES.LEADS}/${note.lead_id}?tab=Merknader&note=${note.note_id ?? note.id}`,
+    );
   };
+
+  const plainText = (html: string) =>
+    html
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<\/p>/gi, " ")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/@\[([^\]]+)\]/g, "@$1")
+      .trim();
 
   const relativeTime = (iso: string) => {
     const date = new Date(iso);
@@ -118,11 +146,21 @@ export default function MentionsCenter({ onClose }: { onClose: () => void }) {
                   <MessageSquare size={14} />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="line-clamp-3 text-sm text-ink">{note.content}</p>
+                  {(note as SimpleNote).leadName && (
+                    <p className="truncate text-xs font-semibold text-ink">
+                      {(note as SimpleNote).leadName}
+                    </p>
+                  )}
+                  <p className="line-clamp-3 text-sm text-body">
+                    {plainText(note.content)}
+                  </p>
                   <p
                     className="mt-1 text-[11px] font-medium text-muted"
                     title={new Date(note.created_at ?? "").toLocaleString()}
                   >
+                    {(note as SimpleNote).author
+                      ? `${(note as SimpleNote).author} · `
+                      : ""}
                     {relativeTime(note.created_at ?? "")}
                   </p>
                 </div>

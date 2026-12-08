@@ -196,6 +196,7 @@ export const createLeadNote = async (
   source: string,
   noteId?: string,
   attachments?: { name: string; contentType: string; contentBytes: string }[],
+  category?: string | null,
 ): Promise<Note> => {
   return apiRequest<Note>(`/api/leadNotes`, "POST", {
     leadId,
@@ -204,7 +205,34 @@ export const createLeadNote = async (
     source,
     noteId,
     attachments,
+    category,
   });
+};
+
+export const updateLeadNote = async (
+  noteId: string,
+  changes: { content?: string; pinned?: boolean; category?: string | null },
+): Promise<Note> => {
+  return apiRequest<Note>(`/api/leadNotes/notes/${noteId}`, "PATCH", changes);
+};
+
+export const deleteLeadNote = async (noteId: string) => {
+  return apiRequest<{ success: boolean }>(
+    `/api/leadNotes/notes/${noteId}`,
+    "DELETE",
+  );
+};
+
+// Oppretter en oppgave (lead_tasks). Dato som dd.mm.yyyy og tid som HH:mm.
+export const createLeadTask = async (task: {
+  leadId: string;
+  title: string;
+  description: string;
+  selectedDate: string;
+  selectedTime: string;
+  selectedMember?: string;
+}): Promise<LeadTask> => {
+  return apiRequest<LeadTask>(`/api/leads/${task.leadId}/tasks`, "POST", task);
 };
 
 export const getTaggableUsers = async (

@@ -157,7 +157,11 @@ export type Note = {
   source: "note" | "comment";
   note_id?: string | null;
   attachments?: LeadNoteAttachment[];
+  category?: NoteCategory | null;
+  pinned?: boolean | null;
 };
+
+export type NoteCategory = "samtale" | "befaring" | "tilbud" | "intern" | "annet";
 
 export type LeadTask = {
   id: string;

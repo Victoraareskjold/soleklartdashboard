@@ -51,7 +51,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const body = await req.json();
-    const { leadId, userId, content, source, noteId, attachments } = body;
+    const { leadId, userId, content, source, noteId, attachments, category } =
+      body;
 
     if (!leadId || !userId || !content || !source)
       return NextResponse.json({ error: "Missing fields" }, { status: 400 });
@@ -66,6 +67,7 @@ export async function POST(req: Request) {
       content,
       source,
       noteId,
+      category,
     );
 
     // ── Handle attachments ───────────────────────────────────────────────────
@@ -142,6 +144,7 @@ export async function POST(req: Request) {
                   leadData,
                   content,
                   origin,
+                  note.id,
                 );
                 await sendEmail(origin, user.email, subject, html);
               }
@@ -158,6 +161,7 @@ export async function POST(req: Request) {
                 leadData,
                 content,
                 origin,
+                noteId,
               );
               await sendEmail(origin, participant.email, subject, html);
             }

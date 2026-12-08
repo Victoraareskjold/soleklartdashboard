@@ -3,6 +3,7 @@ export const buildMentionEmail = (
   lead: { person_info: string; address: string; id: string },
   content: string,
   origin: string,
+  noteId?: string,
 ) => ({
   subject: `Du ble nevnt i en merknad på lead: ${lead.person_info}`,
   html: `
@@ -23,7 +24,7 @@ export const buildMentionEmail = (
           <p><strong>Adresse:</strong> ${lead.address}</p>
         </div>
         <div style="text-align: center; margin-top: 30px;">
-          <a href="${origin}/dashboard/leads/${lead.id}?tab=Merknader"
+          <a href="${origin}/dashboard/leads/${lead.id}?tab=Merknader${noteId ? `&note=${noteId}` : ""}"
              style="background-color: #4f46e5; color: white; padding: 12px 25px; text-decoration: none; border-radius: 5px; display: inline-block;">
             Vis Lead
           </a>
