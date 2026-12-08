@@ -5,7 +5,11 @@ export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
     const teamId = url.searchParams.get("teamId");
-    const q = url.searchParams.get("q")?.trim();
+    // Komma og parenteser har egen betydning i .or()-filteret.
+    const q = url.searchParams
+      .get("q")
+      ?.replace(/[,()]/g, " ")
+      .trim();
 
     const token = req.headers.get("Authorization")?.replace("Bearer ", "");
     if (!token)
@@ -14,6 +18,16 @@ export async function GET(req: Request) {
       return NextResponse.json({ results: [] });
 
     const client = createSupabaseClient(token);
+
+    // Telefonnummer lagres med og uten mellomrom og +47. Søk på sifrene med
+    // jokertegn mellom, slik at «912 34 567», «91234567» og «+4791234567»
+    // finner hverandre.
+    const digits = q.replace(/\D/g, "");
+    const looksLikePhone = digits.length >= 5 && /^[\d\s+()-]+$/.test(q);
+    const phoneDigits = digits.replace(/^(0047|47)(?=\d{8}$)/, "");
+    const phonePattern = looksLikePhone
+      ? `%${phoneDigits.split("").join("%")}%`
+      : null;
 
     const { data, error } = await client
       .from("leads")
@@ -30,6 +44,13 @@ export async function GET(req: Request) {
           `email.ilike.%${q}%`,
           `company.ilike.%${q}%`,
           `org_nr.ilike.%${q}%`,
+          ...(phonePattern
+            ? [
+                `phone.ilike.${phonePattern}`,
+                `mobile.ilike.${phonePattern}`,
+                `org_nr.ilike.${phonePattern}`,
+              ]
+            : []),
         ].join(",")
       )
       .order("updated_at", { ascending: false })

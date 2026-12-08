@@ -1,6 +1,12 @@
 "use client";
 
-import { createContext, useContext, useState, ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useState,
+  ReactNode,
+} from "react";
 
 interface InstallerGroupContextType {
   installerGroupId: string | null;
@@ -16,7 +22,20 @@ export const InstallerGroupProvider = ({
 }: {
   children: ReactNode;
 }) => {
-  const [installerGroupId, setInstallerGroupId] = useState<string | null>(null);
+  const [installerGroupId, setInstallerGroupIdState] = useState<string | null>(
+    null,
+  );
+
+  // Valget lagres alltid i localStorage. InstallerGroupSelector leser
+  // localStorage hver gang installerGroupId endres, så et bytte som bare
+  // satte state (f.eks. fra søket) ble overstyrt tilbake til forrige
+  // installatør.
+  const setInstallerGroupId = useCallback((id: string | null) => {
+    setInstallerGroupIdState(id);
+    if (typeof window === "undefined") return;
+    if (id) localStorage.setItem("installerGroupId", id);
+    else localStorage.removeItem("installerGroupId");
+  }, []);
 
   return (
     <InstallerGroupContext.Provider

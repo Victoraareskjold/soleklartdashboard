@@ -118,7 +118,13 @@ export default function LeadPage() {
   const { leadId } = useParams();
   const { teamId } = useTeam();
   const { user } = useAuth();
-  const { installerGroupId } = useInstallerGroup();
+  const { installerGroupId, setInstallerGroupId } = useInstallerGroup();
+  // Installatøren leadet tilhører. Når den ikke er den aktive (f.eks. når
+  // leadet er åpnet fra søket), byttes aktiv installatør før siden vises,
+  // slik at tilbud, e-post, logo og avsender blir riktige.
+  const [leadInstallerId, setLeadInstallerId] = useState<string | null>(null);
+  const installerMismatch =
+    !!leadInstallerId && leadInstallerId !== installerGroupId;
 
   const router = useRouter();
 
@@ -134,7 +140,7 @@ export default function LeadPage() {
   >([]);
 
   useEffect(() => {
-    if (!leadIdStr || !installerGroupId) return;
+    if (!leadIdStr || !installerGroupId || installerMismatch) return;
 
     const fetchAttachments = async () => {
       try {
@@ -165,7 +171,7 @@ export default function LeadPage() {
     };
 
     fetchAttachments();
-  }, [leadIdStr, installerGroupId]);
+  }, [leadIdStr, installerGroupId, installerMismatch]);
 
   // States
   const [loading, setLoading] = useState(true);
@@ -268,7 +274,27 @@ export default function LeadPage() {
   const PRIORITIES = ["iron", "gold", "diamond"];
 
   useEffect(() => {
-    if (!leadIdStr || !installerGroupId || !teamId) return;
+    if (!leadIdStr) return;
+    let cancelled = false;
+    getLead(leadIdStr)
+      .then((data) => {
+        if (cancelled || !data?.installer_group_id) return;
+        setLeadInstallerId(data.installer_group_id);
+        if (data.installer_group_id !== installerGroupId) {
+          setInstallerGroupId(data.installer_group_id);
+        }
+      })
+      .catch((err) => console.error(err));
+    return () => {
+      cancelled = true;
+    };
+    // Bare når leadet endres: et manuelt bytte etterpå skal ikke overstyres.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leadIdStr]);
+
+  useEffect(() => {
+    if (!leadIdStr || !installerGroupId || !teamId || installerMismatch)
+      return;
 
     setLoading(true);
 
@@ -312,7 +338,7 @@ export default function LeadPage() {
       .catch((err) => console.error(err))
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [leadIdStr, installerGroupId]);
+  }, [leadIdStr, installerGroupId, installerMismatch]);
 
   const [roofType, setRoofType] = useState("");
 
@@ -537,7 +563,7 @@ export default function LeadPage() {
     }
   };
 
-  if (!user) return <LoadingScreen />;
+  if (!user || installerMismatch) return <LoadingScreen />;
 
   const displayName = company || personInfo || "Mangler navn";
   const initials =

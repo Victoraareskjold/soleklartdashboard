@@ -16,6 +16,8 @@ import {
   CornerDownLeft,
 } from "lucide-react";
 import { useTeam } from "@/context/TeamContext";
+import { useInstallerGroup } from "@/context/InstallerGroupContext";
+import { toast } from "react-toastify";
 import { getToken } from "@/lib/api";
 import { CLIENT_ROUTES } from "@/constants/routes";
 
@@ -53,6 +55,7 @@ interface SearchResult {
   company: string | null;
   status: number | null;
   updated_price: number | null;
+  installer_group_id: string | null;
   installerGroupName: string | null;
 }
 
@@ -62,6 +65,7 @@ interface GlobalSearchProps {
 
 export default function GlobalSearch({ onClose }: GlobalSearchProps) {
   const { teamId } = useTeam();
+  const { installerGroupId, setInstallerGroupId } = useInstallerGroup();
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -117,6 +121,12 @@ export default function GlobalSearch({ onClose }: GlobalSearchProps) {
   };
 
   const navigate = (result: SearchResult) => {
+    // Bytt til installatøren leadet tilhører, slik at tilbud og e-post
+    // sendes på vegne av riktig firma.
+    if (result.installer_group_id && result.installer_group_id !== installerGroupId) {
+      setInstallerGroupId(result.installer_group_id);
+      toast.info(`Byttet til ${result.installerGroupName ?? "leadets installatør"}`);
+    }
     router.push(`${CLIENT_ROUTES.LEADS}/${result.id}`);
     onClose();
   };
