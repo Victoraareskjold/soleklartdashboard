@@ -1,10 +1,28 @@
-import { supabase } from "@/lib/supabase";
 import { NextRequest } from "next/server";
+import {
+  createSupabaseAdminClient,
+  createSupabaseClient,
+} from "@/utils/supabase/client";
 
 export async function POST(req: NextRequest) {
   try {
-    const { code, userId, installerGroupId } = await req.json();
-    if (!code || !userId || !installerGroupId)
+    const { code, installerGroupId } = await req.json();
+
+    // Brukeren hentes fra innloggingen, ikke fra request-body, så ingen kan
+    // koble en Outlook-konto til en annen bruker.
+    const authToken = req.headers.get("authorization")?.replace("Bearer ", "");
+    if (!authToken) {
+      return Response.json({ error: "Ikke innlogget" }, { status: 401 });
+    }
+    const {
+      data: { user },
+    } = await createSupabaseClient(authToken).auth.getUser(authToken);
+    if (!user) {
+      return Response.json({ error: "Ikke innlogget" }, { status: 401 });
+    }
+    const userId = user.id;
+
+    if (!code || !installerGroupId)
       return Response.json(
         { error: "Mangler kode eller brukerinfo" },
         { status: 400 }
@@ -31,7 +49,7 @@ export async function POST(req: NextRequest) {
 
     if (!tokens.access_token)
       return Response.json(
-        { error: "Kunne ikke hente token", details: tokens },
+        { error: "Kunne ikke hente token", details: tokens?.error_description },
         { status: 500 }
       );
 
@@ -39,14 +57,18 @@ export async function POST(req: NextRequest) {
       Date.now() + tokens.expires_in * 1000
     ).toISOString();
 
-    const { data, error } = await supabase
+    const { data, error } = await createSupabaseAdminClient()
       .from("email_accounts")
       .upsert(
         {
           user_id: userId,
           installer_group_id: installerGroupId,
           provider: "outlook",
-          email: tokens.id_token ? parseJwt(tokens.id_token)?.email : null,
+          email: tokens.id_token
+            ? (parseJwt(tokens.id_token)?.email ??
+              parseJwt(tokens.id_token)?.preferred_username ??
+              null)
+            : null,
           access_token: tokens.access_token,
           refresh_token: tokens.refresh_token,
           scope: tokens.scope,
@@ -54,7 +76,7 @@ export async function POST(req: NextRequest) {
         },
         { onConflict: "user_id,installer_group_id" }
       )
-      .select();
+      .select("email");
 
     if (error) throw error;
 
@@ -62,7 +84,7 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     console.error("Outlook OAuth feil:", error);
     return Response.json(
-      { error: "OAuth feilet", details: error },
+      { error: "OAuth feilet" },
       { status: 500 }
     );
   }

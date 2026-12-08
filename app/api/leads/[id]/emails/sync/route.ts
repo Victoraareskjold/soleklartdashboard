@@ -1,169 +1,197 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createSupabaseClient } from "@/utils/supabase/client";
-import { getRefreshedEmailAccount } from "@/lib/graph";
+import {
+  addressesOf,
+  getRefreshedEmailAccount,
+  graphFetch,
+  GraphRecipient,
+  safeStorageName,
+} from "@/lib/graph";
+import {
+  ATTACHMENT_BUCKET,
+  attachmentPublicUrl,
+  authorizeLeadRequest,
+  errorResponse,
+  HttpError,
+} from "@/lib/emailServer";
 
-interface MicrosoftGraphEmail {
+export const maxDuration = 60;
+
+interface GraphMessage {
   id: string;
   conversationId: string;
   subject: string;
-  from: {
-    emailAddress: {
-      name?: string;
-      address: string;
-    };
-  };
-  toRecipients: Array<{
-    emailAddress: {
-      name?: string;
-      address: string;
-    };
-  }>;
+  from?: GraphRecipient;
+  toRecipients?: GraphRecipient[];
+  ccRecipients?: GraphRecipient[];
   bodyPreview: string;
-  body?: {
-    contentType: string;
-    content: string;
-  };
-  receivedDateTime: string;
+  body?: { contentType: string; content: string };
+  receivedDateTime?: string;
   sentDateTime?: string;
   hasAttachments?: boolean;
+  isDraft?: boolean;
 }
+
+interface GraphAttachment {
+  "@odata.type": string;
+  id: string;
+  name: string;
+  contentType?: string;
+  size: number;
+  isInline?: boolean;
+  contentBytes?: string;
+}
+
+const SELECT =
+  "id,conversationId,subject,from,toRecipients,ccRecipients,bodyPreview,body,receivedDateTime,sentDateTime,hasAttachments,isDraft";
+const MAX_PAGES = 4; // 4 x 50 = de 200 siste e-postene med kunden
+/** Hent vedlegg for maks så mange e-poster per synk, så ruten ikke går ut på tid. */
+const MAX_ATTACHMENT_MESSAGES = 8;
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 export async function POST(
   req: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
+  { params }: { params: Promise<{ id: string }> },
 ) {
   try {
-    const token = req.headers.get("authorization")?.replace("Bearer ", "");
-    if (!token) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const client = createSupabaseClient(token);
     const { id: leadId } = await params;
-    const { userId, installerGroupId } = await req.json();
+    const { userId, client, admin, lead } = await authorizeLeadRequest(req, leadId);
+    const { installerGroupId } = await req.json();
 
-    if (!userId || !installerGroupId) {
-      return NextResponse.json(
-        { error: "Missing userId or installerGroupId" },
-        { status: 400 }
-      );
-    }
+    if (!installerGroupId) throw new HttpError(400, "Mangler installatørgruppe");
+    if (!lead.email) throw new HttpError(400, "Leaden har ingen e-postadresse");
 
-    // Get lead details
-    const { data: lead, error: leadError } = await client
-      .from("leads")
-      .select("email")
-      .eq("id", leadId)
-      .single();
-
-    if (leadError || !lead?.email) {
-      return NextResponse.json(
-        { error: "Lead not found or has no email" },
-        { status: 404 }
-      );
-    }
-
-    // Get email account credentials, refreshing if necessary
     const account = await getRefreshedEmailAccount(userId, installerGroupId);
-
     if (!account) {
-      return NextResponse.json(
-        {
-          error:
-            "No valid Outlook connection found for user. Please reconnect on the profile page.",
-        },
-        { status: 404 }
+      throw new HttpError(
+        409,
+        "Outlook er ikke tilkoblet, eller tilkoblingen har utløpt. Koble til på nytt under Profil.",
       );
     }
+    const token = account.access_token;
+    const leadEmail = lead.email.trim().toLowerCase();
 
-    // Fetch emails from Microsoft Graph API
-    const url = `https://graph.microsoft.com/v1.0/me/messages?$top=100&$orderby=receivedDateTime desc`;
+    // Søk i hele postkassen (innboks, sendt, mapper) etter e-post der kunden er
+    // avsender, mottaker eller på kopi. Før ble bare de 100 siste e-postene i
+    // hele postkassen sjekket, så eldre tråder og kopi-e-poster ble borte.
+    const messages: GraphMessage[] = [];
+    let url: string | undefined =
+      `/me/messages?$search=${encodeURIComponent(`"participants:${leadEmail}"`)}&$select=${SELECT}&$top=50`;
+    for (let page = 0; url && page < MAX_PAGES; page++) {
+      const res: { value: GraphMessage[]; "@odata.nextLink"?: string } = await graphFetch(
+        token,
+        url,
+        { headers: { Prefer: 'outlook.body-content-type="html"' } },
+      );
+      messages.push(...(res.value ?? []));
+      url = res["@odata.nextLink"];
+    }
 
-    const graphRes = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${account.access_token}`,
-        "Content-Type": "application/json",
-      },
+    // $search er fritekst; dobbeltsjekk at kunden faktisk er med.
+    const relevant = messages.filter((m) => {
+      if (m.isDraft) return false;
+      const all = [
+        m.from?.emailAddress?.address,
+        ...addressesOf(m.toRecipients),
+        ...addressesOf(m.ccRecipients),
+      ].map((a) => a?.toLowerCase());
+      return all.includes(leadEmail);
     });
 
-    if (!graphRes.ok) {
-      const graphData = await graphRes.json();
-      console.error("Graph API error:", graphData);
-      return NextResponse.json(
-        { error: "Failed to fetch emails from Outlook", details: graphData },
-        { status: graphRes.status }
-      );
+    if (relevant.length === 0) {
+      return NextResponse.json({ success: true, count: 0, newCount: 0 });
     }
 
-    const graphData = await graphRes.json();
+    const { data: existing } = await client
+      .from("email_messages")
+      .select("id, message_id, attachments:email_attachments(id)")
+      .in(
+        "message_id",
+        relevant.map((m) => m.id),
+      );
+    const known = new Map((existing ?? []).map((e) => [e.message_id, e]));
 
-    // Filter emails related to this lead
-    const leadEmailLower = lead.email.toLowerCase();
-    const relevantEmails =
-      graphData.value?.filter((email: MicrosoftGraphEmail) => {
-        const fromAddress = email.from?.emailAddress?.address?.toLowerCase();
-        const toAddresses =
-          email.toRecipients
-            ?.map((r) => r.emailAddress?.address?.toLowerCase())
-            .filter((address): address is string => !!address) || [];
-
-        return (
-          (fromAddress && fromAddress === leadEmailLower) ||
-          toAddresses.includes(leadEmailLower)
-        );
-      }) || [];
-
-    // Transform to database format
-    const emailsToStore = relevantEmails.map((email: MicrosoftGraphEmail) => ({
+    const rows = relevant.map((m) => ({
       installer_group_id: installerGroupId,
       lead_id: leadId,
-      message_id: email.id,
-      conversation_id: email.conversationId,
-      subject: email.subject || "(Ingen emne)",
-      from_address: email.from?.emailAddress?.address || "",
-      to_addresses:
-        email.toRecipients
-          ?.map((r) => r.emailAddress?.address)
-          .filter((address): address is string => !!address) || [],
-      body_preview: email.bodyPreview || "",
-      body: email.body?.content || "",
-      received_at: email.receivedDateTime || email.sentDateTime,
-      has_attachments: email.hasAttachments || false,
+      message_id: m.id,
+      conversation_id: m.conversationId,
+      subject: m.subject || "(Ingen emne)",
+      from_address: m.from?.emailAddress?.address || "",
+      to_addresses: addressesOf(m.toRecipients),
+      cc_addresses: addressesOf(m.ccRecipients),
+      body_preview: m.bodyPreview || "",
+      body: m.body?.content || "",
+      received_at: m.receivedDateTime || m.sentDateTime,
+      has_attachments: !!m.hasAttachments,
     }));
 
-    if (emailsToStore.length === 0) {
-      return NextResponse.json({
-        success: true,
-        count: 0,
-      });
-    }
-
-    // Upsert to database (avoids duplicates based on message_id unique constraint)
-    const { data, error: upsertError } = await client
+    const { data: stored, error: upsertError } = await client
       .from("email_messages")
-      .upsert(emailsToStore, {
-        onConflict: "message_id",
-        ignoreDuplicates: false,
-      })
-      .select();
+      .upsert(rows, { onConflict: "message_id", ignoreDuplicates: false })
+      .select("id, message_id");
 
     if (upsertError) {
       console.error("Error upserting emails:", upsertError);
-      return NextResponse.json(
-        { error: "Failed to store emails in database" },
-        { status: 500 }
-      );
+      throw new Error("Kunne ikke lagre e-postene");
     }
 
-    return NextResponse.json({
-      success: true,
-      count: data?.length || 0,
-    });
+    // Hent vedlegg (f.eks. strømregninger og bilder fra kunden) for e-poster
+    // som har vedlegg, men som ikke har fått dem lagret ennå.
+    const needsAttachments = relevant
+      .filter((m) => m.hasAttachments && !(known.get(m.id)?.attachments?.length))
+      .slice(0, MAX_ATTACHMENT_MESSAGES);
+    const dbIdByMessage = new Map((stored ?? []).map((s) => [s.message_id, s.id]));
+
+    for (const m of needsAttachments) {
+      const dbId = dbIdByMessage.get(m.id);
+      if (!dbId) continue;
+      try {
+        const res = await graphFetch<{ value: GraphAttachment[] }>(
+          token,
+          `/me/messages/${encodeURIComponent(m.id)}/attachments?$select=id,name,contentType,size,isInline`,
+        );
+        const files = (res.value ?? []).filter(
+          (a) =>
+            a["@odata.type"] === "#microsoft.graph.fileAttachment" &&
+            !a.isInline &&
+            a.size <= MAX_ATTACHMENT_BYTES,
+        );
+        const saved = [];
+        for (const a of files) {
+          const full = await graphFetch<GraphAttachment>(
+            token,
+            `/me/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(a.id)}`,
+          );
+          if (!full.contentBytes) continue;
+          const path = `${leadId}/innkommende/${dbId}/${safeStorageName(a.name)}`;
+          const { error } = await admin.storage
+            .from(ATTACHMENT_BUCKET)
+            .upload(path, Buffer.from(full.contentBytes, "base64"), {
+              contentType: a.contentType || "application/octet-stream",
+              upsert: true,
+            });
+          if (error) {
+            console.error(`Kunne ikke lagre vedlegget ${a.name}:`, error.message);
+            continue;
+          }
+          saved.push({
+            email_message_id: dbId,
+            file_name: a.name,
+            file_url: attachmentPublicUrl(admin, path),
+            file_type: a.contentType ?? null,
+          });
+        }
+        if (saved.length > 0) {
+          await client.from("email_attachments").insert(saved);
+        }
+      } catch (err) {
+        console.error(`Vedlegg for e-post ${m.id} feilet:`, err);
+      }
+    }
+
+    const newCount = relevant.filter((m) => !known.has(m.id)).length;
+    return NextResponse.json({ success: true, count: relevant.length, newCount });
   } catch (error) {
-    console.error("Error syncing lead emails:", error);
-    return NextResponse.json(
-      { error: "Failed to sync emails" },
-      { status: 500 }
-    );
+    return errorResponse(error, "Kunne ikke synkronisere e-poster");
   }
 }

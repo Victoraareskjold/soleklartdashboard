@@ -83,9 +83,15 @@ export default function ProfilePageInner() {
       if (!code || !user || !installerGroupId) return;
 
       try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
         const response = await fetch("/api/email/save-auth-token", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session?.access_token ?? ""}`,
+          },
           body: JSON.stringify({ code, userId: user.id, installerGroupId }),
         });
         const data = await response.json();
@@ -93,7 +99,10 @@ export default function ProfilePageInner() {
         if (data.success) {
           toast.success("E-post tilkoblet!");
           // Oppdater listen uten reload
-          setConnectedEmails((prev) => [...new Set([...prev, data.email])]);
+          const connected = data.account?.email as string | undefined;
+          if (connected) {
+            setConnectedEmails((prev) => [...new Set([...prev, connected])]);
+          }
         } else {
           toast.error("Kunne ikke koble til e-post");
         }

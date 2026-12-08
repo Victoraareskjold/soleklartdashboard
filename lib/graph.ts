@@ -1,7 +1,20 @@
-import { supabase } from "@/lib/supabase";
+import { createSupabaseAdminClient } from "@/utils/supabase/client";
 import type { EmailAccount } from "@/lib/types";
 
-// Type definition for what the Microsoft token endpoint returns
+/**
+ * Microsoft Graph-hjelpere for Outlook-integrasjonen.
+ *
+ * Tokens i email_accounts leses og skrives bare på serveren, med
+ * service-nøkkelen. Ingen nettleser trenger å se access/refresh-tokens.
+ */
+
+export const GRAPH = "https://graph.microsoft.com/v1.0";
+
+/** Graph tar vedlegg opp til 3 MB direkte. Større filer må lastes opp i biter. */
+const INLINE_ATTACHMENT_LIMIT = 3 * 1024 * 1024;
+/** Bitene i en opplastingsøkt må være et multiplum av 320 KiB. */
+const UPLOAD_CHUNK = 320 * 1024 * 10; // 3,2 MB
+
 interface MicrosoftTokenResponse {
   token_type: "Bearer";
   scope: string;
@@ -12,69 +25,47 @@ interface MicrosoftTokenResponse {
 }
 
 /**
- * Retrieves a user's email account for a specific installer group,
- * transparently refreshing the access token if it has expired.
- *
- * @param userId The ID of the user.
- * @param installerGroupId The ID of the installer group.
- * @returns A valid EmailAccount object or null if not found or refresh fails.
+ * Henter brukerens Outlook-konto for en installatørgruppe og fornyer
+ * access-tokenet hvis det er utløpt eller utløper innen fem minutter.
  */
 export async function getRefreshedEmailAccount(
   userId: string,
   installerGroupId: string,
 ): Promise<EmailAccount | null> {
-  // 1. Get the stored account from the database
-  const { data: account, error: accountError } = await supabase
+  const admin = createSupabaseAdminClient();
+
+  const { data: account, error: accountError } = await admin
     .from("email_accounts")
     .select("*")
     .eq("user_id", userId)
     .eq("installer_group_id", installerGroupId)
     .eq("provider", "outlook")
-    .single();
+    .maybeSingle();
 
   if (accountError) {
-    console.error(
-      "Error fetching email account from DB:",
-      accountError.message,
-    );
+    console.error("Error fetching email account from DB:", accountError.message);
     return null;
   }
+  if (!account) return null;
 
-  if (!account) {
-    console.warn("No Outlook connection found for user in this group.", {
-      userId,
-      installerGroupId,
-    });
-    return null;
-  }
-
-  // 2. Check if the token is expired or close to expiring (5-minute buffer)
-  const fiveMinutesInSeconds = 5 * 60;
-  const expiresAt = new Date(account.expires_at).getTime() / 1000;
-  const now = Date.now() / 1000;
-
-  // If token is still valid, return it directly
-  if (expiresAt > now + fiveMinutesInSeconds) {
+  const expiresAt = new Date(account.expires_at).getTime();
+  if (expiresAt > Date.now() + 5 * 60 * 1000) {
     return account as EmailAccount;
   }
 
-  // 3. If token is expired, refresh it using the refresh_token
-
-  const tokenUrl = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
-
-  const params = new URLSearchParams({
-    client_id: process.env.NEXT_PUBLIC_OUTLOOK_CLIENT_ID!,
-    client_secret: process.env.NEXT_PUBLIC_OUTLOOK_CLIENT_SECRET!,
-    grant_type: "refresh_token",
-    refresh_token: account.refresh_token,
-  });
-
-  const response = await fetch(tokenUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: params,
-  });
-
+  const response = await fetch(
+    "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: process.env.NEXT_PUBLIC_OUTLOOK_CLIENT_ID!,
+        client_secret: process.env.NEXT_PUBLIC_OUTLOOK_CLIENT_SECRET!,
+        grant_type: "refresh_token",
+        refresh_token: account.refresh_token,
+      }),
+    },
+  );
   const newTokens = (await response.json()) as MicrosoftTokenResponse;
 
   if (!response.ok) {
@@ -82,23 +73,15 @@ export async function getRefreshedEmailAccount(
       status: response.status,
       error: newTokens,
     });
-    // If refresh fails (e.g., refresh token is revoked), we should indicate a problem.
-    // Depending on the error, we might want to delete the account from our DB.
-    // For now, we'll just return null.
     return null;
   }
 
-  // 4. Update the database with the new tokens and expiry time
-  const newExpiresAt = new Date(
-    Date.now() + newTokens.expires_in * 1000,
-  ).toISOString();
-
-  const { data: updatedAccount, error: updateError } = await supabase
+  const { data: updatedAccount, error: updateError } = await admin
     .from("email_accounts")
     .update({
       access_token: newTokens.access_token,
-      refresh_token: newTokens.refresh_token, // Microsoft often issues a new refresh token
-      expires_at: newExpiresAt,
+      refresh_token: newTokens.refresh_token || account.refresh_token,
+      expires_at: new Date(Date.now() + newTokens.expires_in * 1000).toISOString(),
       updated_at: new Date().toISOString(),
     })
     .eq("id", account.id)
@@ -106,14 +89,129 @@ export async function getRefreshedEmailAccount(
     .single();
 
   if (updateError) {
-    console.error(
-      "Error updating refreshed token in database:",
-      updateError.message,
-    );
-    // We have a new token, but failed to save it.
-    // It's safer to return null to avoid inconsistent state.
-    return null;
+    console.error("Error updating refreshed token in database:", updateError.message);
+    // Vi har et gyldig token selv om lagringen feilet; bruk det for denne forespørselen.
+    return { ...account, access_token: newTokens.access_token } as EmailAccount;
   }
 
   return updatedAccount as EmailAccount;
+}
+
+/** Kaller Graph og kaster en lesbar feil hvis svaret ikke er OK. */
+export async function graphFetch<T = unknown>(
+  accessToken: string,
+  path: string,
+  init: RequestInit & { json?: unknown } = {},
+): Promise<T> {
+  const { json, headers, ...rest } = init;
+  const res = await fetch(path.startsWith("http") ? path : `${GRAPH}${path}`, {
+    ...rest,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(json !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(headers ?? {}),
+    },
+    body: json !== undefined ? JSON.stringify(json) : rest.body,
+  });
+
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const err = await res.json();
+      detail = err?.error?.message || JSON.stringify(err);
+    } catch {
+      detail = res.statusText;
+    }
+    throw new Error(`Outlook svarte ${res.status}: ${detail}`);
+  }
+
+  if (res.status === 202 || res.status === 204) return undefined as T;
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+/**
+ * Legger en fil ved et utkast. Små filer sendes direkte; filer over 3 MB
+ * lastes opp i biter via en opplastingsøkt (Graph tillater opptil 150 MB).
+ */
+export async function addAttachmentToDraft(
+  accessToken: string,
+  draftId: string,
+  file: { name: string; contentType: string; bytes: Buffer },
+) {
+  if (file.bytes.length < INLINE_ATTACHMENT_LIMIT) {
+    await graphFetch(accessToken, `/me/messages/${draftId}/attachments`, {
+      method: "POST",
+      json: {
+        "@odata.type": "#microsoft.graph.fileAttachment",
+        name: file.name,
+        contentType: file.contentType || "application/octet-stream",
+        contentBytes: file.bytes.toString("base64"),
+      },
+    });
+    return;
+  }
+
+  const session = await graphFetch<{ uploadUrl: string }>(
+    accessToken,
+    `/me/messages/${draftId}/attachments/createUploadSession`,
+    {
+      method: "POST",
+      json: {
+        AttachmentItem: {
+          attachmentType: "file",
+          name: file.name,
+          size: file.bytes.length,
+          contentType: file.contentType || "application/octet-stream",
+        },
+      },
+    },
+  );
+
+  const total = file.bytes.length;
+  for (let start = 0; start < total; start += UPLOAD_CHUNK) {
+    const end = Math.min(start + UPLOAD_CHUNK, total) - 1;
+    const chunk = file.bytes.subarray(start, end + 1);
+    // Opplastings-URL-en er forhåndsautorisert og skal ikke ha Authorization-header.
+    const res = await fetch(session.uploadUrl, {
+      method: "PUT",
+      headers: {
+        "Content-Length": String(chunk.length),
+        "Content-Range": `bytes ${start}-${end}/${total}`,
+        "Content-Type": "application/octet-stream",
+      },
+      body: new Uint8Array(chunk),
+    });
+    if (!res.ok) {
+      throw new Error(
+        `Opplasting av ${file.name} feilet (${res.status}): ${await res.text()}`,
+      );
+    }
+  }
+}
+
+export interface GraphRecipient {
+  emailAddress: { address: string; name?: string };
+}
+
+export const toRecipients = (addresses: string[]): GraphRecipient[] =>
+  addresses.map((address) => ({ emailAddress: { address } }));
+
+export const addressesOf = (recipients?: GraphRecipient[]) =>
+  (recipients ?? [])
+    .map((r) => r.emailAddress?.address)
+    .filter((a): a is string => !!a);
+
+/** Gjør et filnavn trygt som nøkkel i Supabase Storage (æøå og spesialtegn tåles ikke). */
+export function safeStorageName(name: string) {
+  const cleaned = name
+    .normalize("NFKD")
+    .replace(/[æÆ]/g, "ae")
+    .replace(/[øØ]/g, "o")
+    .replace(/[åÅ]/g, "a")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-zA-Z0-9._-]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+  return cleaned || "vedlegg";
 }
